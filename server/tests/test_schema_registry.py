@@ -788,3 +788,88 @@ def test_a_tool_that_declares_only_a_label_still_gets_a_section(make_tool_folder
 
     assert tool.arguments["tile_step_size"].label == "Overlap"
     assert tool.arguments["tile_step_size"].section == "Advanced"
+
+
+# ---------------------------------------------------------------------------
+# A number's bounds, for the slider a tool asks for
+
+
+def _slider_spec(**extra):
+    declaration = {
+        "type": "int", "required": False, "default": 96, "description": "Width.",
+        "ui": "slider", "min": 32, "max": 256, "step": 16,
+    }
+    declaration.update(extra)
+    return schema_tool._argument_spec("T", "width", declaration, deployment.ToolDeployment())
+
+
+def _checked(spec):
+    class _Probe(Tool):
+        name = "Probe"
+        output_kind = "text"
+        arguments = {"width": spec}
+
+        def run(self, width=None):
+            return width
+
+    _Probe().check_schema()
+
+
+def test_a_slider_carries_its_bounds_and_step_into_the_spec():
+    spec = _slider_spec()
+
+    assert (spec.ui, spec.min, spec.max, spec.step) == ("slider", 32, 256, 16)
+    _checked(spec)
+
+
+def test_the_bounds_reach_the_wire_only_where_declared(make_tool_folder, monkeypatch):
+    """Every tool without a slider keeps its published shape byte for byte."""
+    from fastapi.testclient import TestClient
+
+    from main import app
+
+    folder = make_tool_folder(
+        "sliding",
+        arguments={
+            "width": {"type": "int", "required": False, "default": 96,
+                      "ui": "slider", "min": 32, "max": 256, "step": 16},
+            "plain": {"type": "int", "required": False, "default": 1},
+        },
+        returns="text",
+    )
+    tool = schema_tool.load_tool(folder, deployment.DeploymentConfig({}))
+    monkeypatch.setitem(registry.TOOLS, tool.name, tool)
+
+    arguments = next(
+        item for item in TestClient(app).get("/tools").json() if item["name"] == "sliding"
+    )["arguments"]
+
+    assert (arguments["width"]["min"], arguments["width"]["max"], arguments["width"]["step"]) == (32, 256, 16)
+    assert arguments["width"]["ui"] == "slider"
+    assert not {"min", "max", "step"} & set(arguments["plain"])
+
+
+@pytest.mark.parametrize("extra, message", [
+    ({"min": None}, "needs both"),
+    ({"min": 256}, "below"),
+    ({"step": 0}, "positive"),
+    ({"max": "big"}, "must be a number"),
+    ({"max": 100.5}, "whole numbers"),
+])
+def test_bounds_a_slider_could_not_honour_are_refused_at_startup(extra, message):
+    from base import ToolSchemaError
+
+    with pytest.raises(ToolSchemaError, match=message):
+        _checked(_slider_spec(**extra))
+
+
+def test_a_slider_without_bounds_is_refused_and_so_are_bounds_on_a_text():
+    from base import ToolSchemaError
+
+    with pytest.raises(ToolSchemaError, match="needs"):
+        _checked(_slider_spec(min=None, max=None, step=None))
+    text = schema_tool._argument_spec(
+        "T", "name", {"type": "str", "required": False, "min": 1}, deployment.ToolDeployment()
+    )
+    with pytest.raises(ToolSchemaError, match="only apply to an int or a float"):
+        _checked(text)

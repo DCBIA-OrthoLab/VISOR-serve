@@ -113,6 +113,10 @@ VEC2_LAYOUTS = ("joystick",)
 # AREG's data organisation, one folder per type or one per patient.
 CHOICE_LAYOUTS = ("segmented",)
 
+# How a single int or float is offered. Without it the argument is a spin box;
+# "slider" adds a slider next to it, which needs both `min` and `max`.
+NUMBER_LAYOUTS = ("slider",)
+
 # The layouts that are meaningless without ArgSpec.groups: a tab bar with no
 # tabs and a chart with no rows are both nothing.
 _GROUPED_LAYOUTS = ("tabs", "grid")
@@ -307,6 +311,14 @@ class ArgSpec:
     # number and a position along it, drawn together. Absent, an argument has a
     # cell of its own.
     cell: Optional[str] = None
+
+    # A number's bounds and step, for the client's slider (`ui="slider"`) or
+    # the range of its spin box. Presentation, like the rest of this block:
+    # validate() ignores them, and the tool's own check is what refuses a value
+    # outside them. Only on an int or a float, and a slider needs both ends.
+    min: Optional[float] = None
+    max: Optional[float] = None
+    step: Optional[float] = None
 
     hidden: bool = False
 
@@ -529,17 +541,21 @@ class Tool(ABC):
                 allowed = UI_LAYOUTS
             elif spec.types[0] == CHOICE_TYPE:
                 allowed = CHOICE_LAYOUTS
+            elif spec.types[0] in (int, float):
+                allowed = NUMBER_LAYOUTS
             else:
                 raise ToolSchemaError(
                     f"{where}: 'ui' lays out a multichoice's check boxes, a vec2's "
-                    f"pad or a choice's segments, and this argument is a "
-                    f"{spec.types[0]!r}."
+                    f"pad, a choice's segments or a number's slider, and this "
+                    f"argument is a {spec.types[0]!r}."
                 )
             if spec.ui not in allowed:
                 raise ToolSchemaError(
                     f"{where}: unknown ui layout {spec.ui!r} for a "
                     f"{spec.types[0]!r}. Expected one of {sorted(allowed)}."
                 )
+
+        self._check_bounds(where, spec)
 
         if spec.groups is not None:
             if spec.ui not in _LAYOUTS_ACCEPTING_GROUPS:
@@ -582,6 +598,38 @@ class Tool(ABC):
         self._check_options_when(where, spec)
         self._check_condition(where, "visible_when", spec.visible_when)
         self._check_condition(where, "required_when", spec.required_when)
+
+    @staticmethod
+    def _check_bounds(where: str, spec: ArgSpec) -> None:
+        """Reject bounds a slider or spin box could not honour."""
+        declared = {"min": spec.min, "max": spec.max, "step": spec.step}
+        given = {key: value for key, value in declared.items() if value is not None}
+        if not given:
+            if spec.ui == "slider" and spec.types[0] in (int, float):
+                raise ToolSchemaError(
+                    f"{where}: ui 'slider' needs 'min' and 'max' to say where it starts and ends."
+                )
+            return
+        if spec.types[0] not in (int, float):
+            raise ToolSchemaError(
+                f"{where}: {sorted(given)} only apply to an int or a float, not a "
+                f"{spec.types[0]!r}."
+            )
+        for key, value in given.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ToolSchemaError(f"{where}: '{key}' must be a number, got {value!r}.")
+        if spec.step is not None and spec.step <= 0:
+            raise ToolSchemaError(f"{where}: 'step' must be positive, got {spec.step!r}.")
+        if spec.min is not None and spec.max is not None and spec.min >= spec.max:
+            raise ToolSchemaError(
+                f"{where}: 'min' ({spec.min!r}) must be below 'max' ({spec.max!r})."
+            )
+        if spec.ui == "slider" and (spec.min is None or spec.max is None):
+            raise ToolSchemaError(f"{where}: ui 'slider' needs both 'min' and 'max'.")
+        if spec.types[0] is int and any(
+            isinstance(value, float) and not value.is_integer() for value in given.values()
+        ):
+            raise ToolSchemaError(f"{where}: an int argument's bounds must be whole numbers.")
 
     def _check_condition(self, where: str, key: str, conditions) -> None:
         """Reject a visible_when or required_when that can never hold.
