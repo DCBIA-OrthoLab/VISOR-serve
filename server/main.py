@@ -1861,6 +1861,10 @@ def list_tools() -> list:
                     # Published only where declared, so every other tool's
                     # schema stays byte for byte what clients already read.
                     **({"required_when": spec.required_when} if spec.required_when else {}),
+                    # A number's bounds and step, only where declared, so every
+                    # tool without a slider keeps its published shape byte for byte.
+                    **{key: getattr(spec, key) for key in ("min", "max", "step")
+                       if getattr(spec, key) is not None},
                     "options_when": spec.options_when,
                     # True: do not render this at all. Still published, because
                     # a client that hides it must still know it exists rather

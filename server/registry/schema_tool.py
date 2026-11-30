@@ -148,6 +148,10 @@ _ARGUMENT_KEYS = (
     # Names for the two ends of each axis: presentation, unlike the ranges.
     "x_labels", "y_labels", "x_label", "y_label",
     "section_columns", "cell",
+    # A number's bounds and step, for the slider a tool asks for with
+    # `ui: "slider"`. Presentation: validate() ignores them, the tool's own
+    # check is what refuses a value, exactly as it does for any other number.
+    "min", "max", "step",
 )
 
 # The output directory every tool takes as a required argument. The SERVER owns
@@ -304,7 +308,7 @@ def read_schema(folder: str) -> dict:
 _PRESENTATION_KEYS = ("section", "ui", "groups", "visible_when", "options_when", "label",
                       "option_help", "note", "min_selected", "select_all", "required_when",
                       "x_labels", "y_labels", "x_label", "y_label",
-                      "section_columns", "cell")
+                      "section_columns", "cell", "min", "max", "step")
 
 
 def _presentation(declaration: dict, argument_name: str = "") -> dict:
