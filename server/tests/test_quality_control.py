@@ -1040,6 +1040,90 @@ def test_a_correction_for_a_callee_s_own_step_is_staged_where_that_callee_reads(
     )
 
 
+class _ZipUpload(StarletteUploadFile):
+    """A real UploadFile holding a zip of `{member: text}`, as a panel sends it."""
+
+    def __init__(self, filename, members):
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as handle:
+            for member, text in members.items():
+                handle.writestr(member, text)
+        buffer.seek(0)
+        super().__init__(file=buffer, filename=filename)
+
+
+def test_what_a_reader_corrected_inside_a_callee_goes_to_the_callee_s_own_staging(tmp_path):
+    """The panel sends ONE zip per step the run stopped after (`01_ASO`), and the
+    landmarks of `ASO/ALI_CBCT` are in it as `intermediate/01_ALI_CBCT/...`.
+    Laid over ASO's own output they landed where nothing reads them, and the
+    run carried on with the points the reader had moved -- without a word."""
+    import main
+    job = _ran(tmp_path, "01_ASO")
+    callee = tmp_path / "sup" / "01_ASO" / "sup" / "01_ALI_CBCT" / "output"
+    callee.mkdir(parents=True)
+    (callee / "points.mrk.json").write_text("as produced")
+
+    staged = main._stage_corrections(
+        _AnyTool(), job,
+        _Form([("01_ASO", _ZipUpload("01_ASO.zip", {
+            "intermediate/01_ALI_CBCT/points.mrk.json": "moved"}))]))
+
+    assert staged == ["01_ASO"]
+    landed = tmp_path / "sup" / "01_ASO" / "resume" / "01_ALI_CBCT" / "points.mrk.json"
+    assert landed.read_text() == "moved", "the correction did not reach the callee's staging"
+    assert not (tmp_path / "resume" / "01_ASO" / "intermediate").exists(), (
+        "it was also left where it can only be mistaken for a file of the step itself")
+
+
+def test_a_correction_two_callees_deep_reaches_the_innermost_one(tmp_path):
+    import main
+    job = _ran(tmp_path, "01_TMJ_Crop")
+    inner = tmp_path / "sup" / "01_TMJ_Crop" / "sup" / "01_ASO" / "sup" / "01_ALI_CBCT" / "output"
+    inner.mkdir(parents=True)
+    (inner / "points.mrk.json").write_text("as produced")
+
+    main._stage_corrections(
+        _AnyTool(), job,
+        _Form([("01_TMJ_Crop", _ZipUpload("01_TMJ_Crop.zip", {
+            "intermediate/01_ASO/intermediate/01_ALI_CBCT/points.mrk.json": "moved"}))]))
+
+    landed = (tmp_path / "sup" / "01_TMJ_Crop" / "sup" / "01_ASO" / "resume"
+              / "01_ALI_CBCT" / "points.mrk.json")
+    assert landed.read_text() == "moved"
+
+
+def test_a_file_of_the_step_itself_stays_with_the_step_beside_a_callee_s(tmp_path):
+    import main
+    job = _ran(tmp_path, "01_ASO")
+    callee = tmp_path / "sup" / "01_ASO" / "sup" / "01_ALI_CBCT" / "output"
+    callee.mkdir(parents=True)
+    (callee / "points.mrk.json").write_text("as produced")
+
+    main._stage_corrections(
+        _AnyTool(), job,
+        _Form([("01_ASO", _ZipUpload("01_ASO.zip", {
+            "points.mrk.json": "own",
+            "intermediate/01_ALI_CBCT/points.mrk.json": "moved"}))]))
+
+    assert (tmp_path / "resume" / "01_ASO" / "points.mrk.json").read_text() == "own"
+    assert (tmp_path / "sup" / "01_ASO" / "resume" / "01_ALI_CBCT"
+            / "points.mrk.json").read_text() == "moved"
+
+
+def test_a_folder_that_is_not_a_step_of_the_run_is_left_where_it_was(tmp_path):
+    import main
+    job = _ran(tmp_path, "01_ASO")
+
+    main._stage_corrections(
+        _AnyTool(), job,
+        _Form([("01_ASO", _ZipUpload("01_ASO.zip", {
+            "intermediate/01_Elsewhere/points.mrk.json": "moved"}))]))
+
+    assert (tmp_path / "resume" / "01_ASO" / "intermediate" / "01_Elsewhere"
+            / "points.mrk.json").read_text() == "moved"
+
+
 def test_a_step_no_callee_ever_ran_is_refused(tmp_path):
     """And the message says what the run DID run, nested steps included, so a
     reader who mistyped one can see the name they meant."""

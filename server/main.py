@@ -3140,6 +3140,8 @@ _RESUME_STEP = r"[0-9]{2}_[A-Za-z0-9_-]{1,64}"
 # One step, or a path through nested ones: `01_ALI_CBCT`, or `01_ASO/01_ALI_CBCT`
 # for a step a CALLEE made. Bounded at four levels because the name comes over
 # HTTP and becomes a directory, and a chain that deep does not exist.
+# Where a step's own callees sit in what a reader reviews and sends back.
+_CALLEE_STEPS_DIRNAME = "intermediate"
 _RESUME_SLOT = re.compile(r"^%s(?:/%s){0,3}$" % (_RESUME_STEP, _RESUME_STEP))
 
 
@@ -3231,6 +3233,48 @@ def _staged_files(job_dir: str, slot: str) -> list:
     return found
 
 
+def _route_into_callees(job_dir: str, slot: str, staged_dir: str) -> int:
+    """Move what a reader corrected INSIDE a callee to the callee's own staging.
+
+    What comes back for a step is a zip of the files changed under that
+    step's folder in the review, and a callee's own steps sit in it as
+    `intermediate/<NN>_<tool>/` -- that is where a reader finds the landmarks of
+    `ASO/ALI_CBCT`, and where the panel looks for the file they edited. Laid
+    over the step's OWN output that file would land at
+    `output/intermediate/01_ALI_CBCT/...`, which nothing reads again: the
+    callee is answered from its memo, with the data the reader stopped to
+    reject, and the run finishes as if nothing had been moved.
+
+    So each `intermediate/<step>` that is a real step of this run goes where
+    the supervisor that re-runs its caller looks for it
+    (`<caller>/resume/<step>`), whatever the depth. What is not a step of the
+    run stays where it was, as before.
+
+    Returns how many files were routed.
+    """
+    callees = os.path.join(staged_dir, _CALLEE_STEPS_DIRNAME)
+    if not os.path.isdir(callees):
+        return 0
+    routed = 0
+    for name in sorted(os.listdir(callees)):
+        source = os.path.join(callees, name)
+        path = f"{slot}/{name}"
+        if not os.path.isdir(source) or not _RESUME_SLOT.match(path):
+            continue
+        located = _located_step(job_dir, path)
+        if located is None:
+            continue
+        _produced, destination = located
+        shutil.rmtree(destination, ignore_errors=True)
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        shutil.move(source, destination)
+        routed += sum(len(names) for _root, _dirs, names in os.walk(destination))
+        _route_into_callees(job_dir, path, destination)
+    if not any(os.scandir(callees)):
+        os.rmdir(callees)
+    return routed
+
+
 def _stage_corrections(tool, job_dir: str, form) -> list:
     """Put what a reader sends back where the resumed run will read it.
 
@@ -3311,7 +3355,10 @@ def _stage_corrections(tool, job_dir: str, form) -> list:
                 shutil.rmtree(destination, ignore_errors=True)
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
             os.remove(landed)
-        if not any(os.scandir(destination)):
+            routed = _route_into_callees(job_dir, slot, destination)
+        else:
+            routed = 0
+        if not routed and not any(os.scandir(destination)):
             # An empty replacement would put NOTHING where the step's output
             # was, and the chain would carry on with an empty folder rather
             # than with the reader's correction. Refused: the reader meant to
